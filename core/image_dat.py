@@ -130,8 +130,8 @@ def _attach_dir(layout, chat_username: str) -> str:
 
 
 def map_images(layout, image_messages: List, chat_username: str
-               ) -> Dict[int, str]:
-    """Map ``{message.local_id: dat_full_path}`` by month folder + nearest mtime.
+               ) -> Dict[str, str]:
+    """Map ``{message.message_key: dat_full_path}`` by month folder + nearest mtime.
 
     Per the analysis, full-size ``.dat`` counts match image-message counts almost
     exactly per month, so within each ``YYYY-MM`` folder we greedily pair each
@@ -161,11 +161,11 @@ def map_images(layout, image_messages: List, chat_username: str
     # chronological, and per-month counts align almost exactly, so zipping them
     # in time order maps ~95% correctly (more robust than absolute-time match,
     # since .dat mtimes can be reset by sync/migration).
-    out: Dict[int, str] = {}
+    out: Dict[str, str] = {}
     for month, msgs in msgs_by_month.items():
         files = [f for _t, f in sorted(files_by_month.get(month, []))]
         for m, f in zip(sorted(msgs, key=lambda x: (x.timestamp, x.local_id)), files):
-            out[m.local_id] = f
+            out[m.message_key] = f
     return out
 
 

@@ -16,6 +16,7 @@ Two schemas are handled (see :data:`core.constants.SCHEMA`):
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from typing import Dict, List, Optional, Tuple
@@ -91,12 +92,10 @@ def read_contacts(decrypted: Dict[str, str], layout: Layout) -> Dict[str, Contac
             for username, nickname, remark, alias in rows:
                 if not username:
                     continue
-                contacts.setdefault(username, Contact(
-                    username=username,
-                    nickname=nickname or "",
-                    remark=remark or "",
-                    alias=alias or "",
-                ))
+                contact = contacts.setdefault(username, Contact(username=username))
+                contact.nickname = contact.nickname or nickname or ""
+                contact.remark = contact.remark or remark or ""
+                contact.alias = contact.alias or alias or ""
     finally:
         conn.close()
     return contacts
@@ -105,10 +104,14 @@ def read_contacts(decrypted: Dict[str, str], layout: Layout) -> Dict[str, Contac
 # --------------------------------------------------------------------------- #
 # Chat-table discovery across shards
 # --------------------------------------------------------------------------- #
-def build_table_index(decrypted_msg_dbs: List[str]) -> Dict[str, str]:
-    """Map lowercased message-table name -> decrypted DB path (across all shards)."""
-    index: Dict[str, str] = {}
-    for db in decrypted_msg_dbs:
+ChatTable = Tuple[str, str]
+ChatTableIndex = Dict[str, List[ChatTable]]
+
+
+def build_table_index(decrypted_msg_dbs: List[str]) -> ChatTableIndex:
+    """Map each conversation table to all of its (database, table name) pairs."""
+    index: ChatTableIndex = {}
+    for db in dict.fromkeys(decrypted_msg_dbs):
         if not os.path.exists(db):
             continue
         try:
@@ -129,27 +132,38 @@ def build_table_index(decrypted_msg_dbs: List[str]) -> Dict[str, str]:
                 # 'Chat_'/'Msg_' tables only (skip ChatExt2_/ChatCrypt_/etc.)
                 if low.startswith("chatext") or low.startswith("chatcrypt"):
                     continue
-                index.setdefault(low, db)
+                index.setdefault(low, []).append((db, name))
     return index
 
 
-def find_chat_table(index: Dict[str, str], contact: Contact, version: str
-                    ) -> Optional[Tuple[str, str]]:
-    """Return ``(db_path, real_table_name)`` for a contact, or None if not found."""
-    target = contact.chat_table(version).lower()
-    db = index.get(target)
-    if not db:
-        return None
-    # recover the real (original-case) table name
-    conn = _connect_ro(db)
-    try:
-        row = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND lower(name)=?",
-            (target,),
-        ).fetchone()
-    finally:
-        conn.close()
-    return (db, row[0]) if row else (db, contact.chat_table(version))
+def find_chat_tables(index: ChatTableIndex, contact: Contact, version: str) -> List[ChatTable]:
+    return index.get(contact.chat_table(version).lower(), [])
+
+
+def find_chat_table(index: ChatTableIndex, contact: Contact, version: str) -> Optional[ChatTable]:
+    """Return the first matching table for callers that only need one shard."""
+    tables = find_chat_tables(index, contact, version)
+    return tables[0] if tables else None
+
+
+def count_conversation(tables: List[ChatTable], version: str) -> int:
+    """Count local rows across all indexed shards before date filtering."""
+    return sum(count_messages(db, table, version=version) for db, table in tables)
+
+
+def read_conversation(tables: List[ChatTable], layout: Layout, contact: Contact,
+                      owner_username: str, start_ts: Optional[int] = None,
+                      end_ts: Optional[int] = None) -> List[Message]:
+    """Merge date-filtered rows, preserving each shard's sender mapping and local IDs."""
+    messages: List[Message] = []
+    for db, table in tables:
+        shard = hashlib.sha256(os.fsencode(os.path.abspath(db)) + b"\0" + table.encode()).hexdigest()
+        for message in read_messages(db, table, layout, contact, owner_username, start_ts, end_ts):
+            message.source_key = f"{shard}-{message.local_id}"
+            messages.append(message)
+    if len(tables) > 1:
+        messages.sort(key=lambda m: (m.timestamp, m.local_id, m.source_key))
+    return messages
 
 
 # --------------------------------------------------------------------------- #

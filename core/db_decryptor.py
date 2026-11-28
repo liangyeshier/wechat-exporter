@@ -312,6 +312,15 @@ def decrypt_layout(
     return result
 
 
+def message_db_warning(layout: Layout, decrypted: Dict[str, str]) -> str:
+    """Describe discovered message shards that are absent from the decrypted result."""
+    missing = [os.path.basename(db) for db in layout.message_dbs
+               if db not in decrypted and os.path.abspath(db) not in decrypted]
+    if not missing:
+        return ""
+    return "部分消息库未解密，结果可能不完整（%s）。" % "、".join(missing)
+
+
 # --------------------------------------------------------------------------- #
 # Cleanup
 # --------------------------------------------------------------------------- #

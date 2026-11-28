@@ -59,7 +59,7 @@ def find_wechat_pid() -> Optional[int]:
         ["pgrep", "-x", name] for name in constants.WECHAT_PROCESS_NAMES
     ]
     # Fallback: match the bundle's main Mach-O by its path on the command line.
-    candidates.append(["pgrep", "-f", "WeChat.app/Contents/MacOS"])
+    candidates.append(["pgrep", "-f", r"^/Applications/微信\.app/Contents/MacOS/WeChat( |$)"])
 
     for argv in candidates:
         try:
@@ -645,7 +645,7 @@ def extract_via_frida(pid: int) -> Dict[str, str]:
 _REMEDIATION = (
     "无法获取微信数据库密钥。请逐项检查：\n"
     "  1) 微信必须正在运行并已登录(密钥只存在于运行进程的内存中)。\n"
-    "  2) 图形界面用户请点击页面顶部“首次设置”，不要修改原始 WeChat.app。\n"
+    "  2) 图形界面用户请点击页面顶部“首次设置”，不要修改原始微信应用。\n"
     "  3) 确认已安装 Xcode Command Line Tools，并给本应用完全磁盘访问权限。\n"
     "  4) 命令行用户也可手动提供：--method manual --key <64位十六进制 或 keys.json 路径>。\n"
     "本工具仅用于导出你自己的微信聊天记录，且对微信数据保持只读。"

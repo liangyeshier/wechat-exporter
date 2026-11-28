@@ -23,7 +23,7 @@ surrounding UI state can still disclose private information.
 - The web UI binds only to `127.0.0.1`.
 - Original WeChat databases are opened read-only and immutable.
 - Plaintext copies and key material remain outside the repository.
-- The original `/Applications/WeChat.app` bundle is never modified by first-run setup.
+- The original `/Applications/微信.app` bundle is never modified by first-run setup.
 - Captured passphrase material is held in a mode-`0600` temporary file and removed after
   per-database keys have been derived and verified.
 

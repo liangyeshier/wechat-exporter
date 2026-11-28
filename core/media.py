@@ -202,7 +202,7 @@ class MediaResolver:
         """Return (displayable_bytes, ext) for a prepared image *msg*, or None.
         WeChat's wxgf (HEVC) output is converted to JPEG."""
         from . import image_dat
-        dat = getattr(self, "_image_map", {}).get(msg.local_id)
+        dat = getattr(self, "_image_map", {}).get(msg.message_key)
         if not dat or not getattr(self, "_image_key", None):
             return None
         try:

@@ -45,7 +45,7 @@
 2. 点击页面顶部“首次设置”。工具会退出当前微信，复制一份微信到
    `~/Library/Application Support/WeChatExporter/WeChat-Readable.app`。
 3. 工具只对该副本做临时签名，并通过 macOS 自带 LLDB 捕获当前账号的数据库密钥；
-   `/Applications/WeChat.app` 原件不会被修改，也不需要关闭 SIP。
+   `/Applications/微信.app` 原件不会被修改，也不需要关闭 SIP。
 4. 微信副本打开后保持登录。设置成功时，页面会自动刷新好友和群聊列表。
 5. 选择聊天、日期和格式，加载预览后导出。文件默认写入桌面。
 

@@ -25,7 +25,7 @@ class KeySetupError(Exception):
 
 
 Progress = Optional[Callable[[str], None]]
-SOURCE_APP = "/Applications/WeChat.app"
+SOURCE_APP = "/Applications/微信.app"
 COPY_ROOT = os.path.join(constants.HOME, "Library", "Application Support", "WeChatExporter")
 COPY_APP = os.path.join(COPY_ROOT, "WeChat-Readable.app")
 
@@ -56,7 +56,7 @@ def _source_fingerprint(app_path: str) -> str:
 
 def _prepare_copy(progress: Progress) -> str:
     if not os.path.isdir(SOURCE_APP):
-        raise KeySetupError("没有找到 /Applications/WeChat.app，请先安装 macOS 微信。")
+        raise KeySetupError(f"没有找到 {SOURCE_APP}，请先安装 macOS 微信。")
     os.makedirs(COPY_ROOT, exist_ok=True)
     marker = os.path.join(COPY_ROOT, "source-version.txt")
     fingerprint = _source_fingerprint(SOURCE_APP)

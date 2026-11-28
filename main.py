@@ -323,7 +323,7 @@ def stage_select_contact(decrypted: Dict[str, str], layout: Layout,
                          preset: Optional[str], assume_yes: bool) -> Contact:
     contacts = db_reader.read_contacts(decrypted, layout)
     index = db_reader.build_table_index(
-        [decrypted.get(db, db) for db in layout.message_dbs]
+        [decrypted[db] for db in layout.message_dbs if db in decrypted]
     )
     if not contacts:
         _warn("联系人表为空，改用消息库中实际存在的会话。")
@@ -358,8 +358,8 @@ def stage_select_contact(decrypted: Dict[str, str], layout: Layout,
         table.add_column("消息数", justify="right")
         rows: List[Contact] = []
         for i, c in enumerate(matched[:50], 1):
-            hit = db_reader.find_chat_table(index, c, layout.version)
-            cnt = db_reader.count_messages(hit[0], hit[1], version=layout.version) if hit else 0
+            tables = db_reader.find_chat_tables(index, c, layout.version)
+            cnt = db_reader.count_conversation(tables, layout.version)
             c.message_count = cnt
             rows.append(c)
             table.add_row(str(i), c.display_name, c.alias or c.username, f"{cnt:,}")
@@ -497,6 +497,9 @@ def main(detect, extract_key, account, manual_key, key_method, contact_kw, start
         _fail(str(e))
         sys.exit(3)
     _ok(f"解密完成，共 {len(decrypted)} 个数据库文件")
+    message_db_warning = db_decryptor.message_db_warning(layout, decrypted)
+    if message_db_warning:
+        _warn(message_db_warning)
 
     # ---- 3. select contact --------------------------------------------------
     _step(3, total, "请选择联系人:")
@@ -527,17 +530,17 @@ def main(detect, extract_key, account, manual_key, key_method, contact_kw, start
         _fail("日期格式无效，请使用 YYYY-MM-DD（例如 2024-01-01）。")
         sys.exit(4)
 
-    hit = db_reader.find_chat_table(
-        db_reader.build_table_index([decrypted.get(db, db) for db in layout.message_dbs]),
+    tables = db_reader.find_chat_tables(
+        db_reader.build_table_index([decrypted[db] for db in layout.message_dbs if db in decrypted]),
         contact, layout.version,
     )
-    if not hit:
+    if not tables:
         _fail("未找到该联系人的聊天记录表。")
         sys.exit(4)
     owner_username = (db_reader.resolve_owner_wxid(layout, decrypted)
                       if layout.is_v4 else "")
-    messages = db_reader.read_messages(hit[0], hit[1], layout, contact,
-                                       owner_username, start_ts, end_ts)
+    messages = db_reader.read_conversation(tables, layout, contact,
+                                           owner_username, start_ts, end_ts)
     if flip_sender:
         for m in messages:
             m.is_sender = not m.is_sender
@@ -660,7 +663,7 @@ def _resolve_media(bundle: ExportBundle, layout: Layout, keys):
         m.extra["voice_blob"] = silk
         wav = silk_to_wav(silk)
         if wav:
-            p = os.path.join(tmp, "voice_%d.wav" % m.local_id)
+            p = os.path.join(tmp, "voice_%s.wav" % m.message_key)
             with open(p, "wb") as fh:
                 fh.write(wav)
             m.media_src = p
@@ -681,7 +684,7 @@ def _resolve_media(bundle: ExportBundle, layout: Layout, keys):
                 res = None
             if res:
                 data, ext = res
-                p = os.path.join(tmp, "img_%d.%s" % (m.local_id, ext or "jpg"))
+                p = os.path.join(tmp, "img_%s.%s" % (m.message_key, ext or "jpg"))
                 with open(p, "wb") as fh:
                     fh.write(data)
                 m.media_src = p

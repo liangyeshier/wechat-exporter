@@ -98,6 +98,11 @@ class Message:
     # ---- voice -------------------------------------------------------------
     needs_voice: bool = False          # True for type-34 awaiting transcription
     voice_text: Optional[str] = None   # filled by voice_converter
+    source_key: str = ""               # shard-qualified identity for UI and media
+
+    @property
+    def message_key(self) -> str:
+        return self.source_key or str(self.local_id)
 
     @property
     def dt(self) -> datetime:

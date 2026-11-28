@@ -147,9 +147,10 @@ class Session:
         self.layout = layout
         self.keys = keys
         self.decrypted = decrypted
+        self.message_db_warning = db_decryptor.message_db_warning(layout, decrypted)
         self.contacts: Dict[str, Contact] = db_reader.read_contacts(decrypted, layout)
-        self.table_index: Dict[str, str] = db_reader.build_table_index(
-            [decrypted.get(db, db) for db in layout.message_dbs]
+        self.table_index = db_reader.build_table_index(
+            [decrypted[db] for db in layout.message_dbs if db in decrypted]
         )
         self.owner_wxid: str = (db_reader.resolve_owner_wxid(layout, decrypted)
                                 if layout.is_v4 else "")
@@ -174,8 +175,8 @@ class Session:
     def has_table(self, c: Contact) -> bool:
         return c.chat_table(self.layout.version).lower() in self.table_index
 
-    def find_table(self, c: Contact) -> Optional[Tuple[str, str]]:
-        return db_reader.find_chat_table(self.table_index, c, self.layout.version)
+    def find_tables(self, c: Contact) -> List[db_reader.ChatTable]:
+        return db_reader.find_chat_tables(self.table_index, c, self.layout.version)
 
     def lock(self):
         return self._lock
@@ -319,7 +320,7 @@ def _build_preview_rows(sess: Session, bundle: ExportBundle,
     avatar_cache: Dict[str, Optional[str]] = {}
 
     # Pre-resolve images in one batch (needs the offline-derived image key).
-    image_tokens: Dict[int, str] = {}
+    image_tokens: Dict[str, str] = {}
     if load_images:
         image_msgs = [m for m in bundle.messages if m.kind in ("image", "sticker")]
         if image_msgs:
@@ -334,12 +335,12 @@ def _build_preview_rows(sess: Session, bundle: ExportBundle,
                     res = None
                 if res:
                     data, ext = res
-                    p = os.path.join(sess.media_tmp, "img_%d.%s" % (m.local_id, ext or "jpg"))
+                    p = os.path.join(sess.media_tmp, "img_%s.%s" % (m.message_key, ext or "jpg"))
                     try:
                         with open(p, "wb") as fh:
                             fh.write(data)
                         m.media_src = p
-                        image_tokens[m.local_id] = _register_media(p)
+                        image_tokens[m.message_key] = _register_media(p)
                     except OSError:
                         pass
 
@@ -363,7 +364,7 @@ def _build_preview_rows(sess: Session, bundle: ExportBundle,
                 m.extra["voice_blob"] = silk
                 wav = silk_to_wav(silk)
                 if wav:
-                    p = os.path.join(sess.media_tmp, "voice_%d.wav" % m.local_id)
+                    p = os.path.join(sess.media_tmp, "voice_%s.wav" % m.message_key)
                     try:
                         with open(p, "wb") as fh:
                             fh.write(wav)
@@ -374,6 +375,7 @@ def _build_preview_rows(sess: Session, bundle: ExportBundle,
 
         rows.append({
             "id": m.local_id,
+            "message_key": m.message_key,
             "is_sender": bool(m.is_sender),
             "sender_name": bundle.sender_name(m),
             "time_str": m.time_str,
@@ -388,7 +390,7 @@ def _build_preview_rows(sess: Session, bundle: ExportBundle,
             "voice_text": m.voice_text or "",
             "voice_seconds": voice_seconds,
             "avatar_url": ("/media/" + avatar_token) if avatar_token else None,
-            "image_url": ("/media/" + image_tokens[m.local_id]) if m.local_id in image_tokens else None,
+            "image_url": ("/media/" + image_tokens[m.message_key]) if m.message_key in image_tokens else None,
             "voice_url": ("/media/" + voice_token) if voice_token else None,
         })
     return rows
@@ -397,11 +399,11 @@ def _build_preview_rows(sess: Session, bundle: ExportBundle,
 def _load_messages(sess: Session, contact: Contact,
                    start_ts: Optional[int], end_ts: Optional[int]) -> Tuple[ExportBundle, List[Message]]:
     """Read + parse messages for a contact and build an ExportBundle (mirror main.py)."""
-    hit = sess.find_table(contact)
-    if not hit:
+    tables = sess.find_tables(contact)
+    if not tables:
         raise RuntimeError("未找到该联系人的聊天记录表。")
-    messages = db_reader.read_messages(
-        hit[0], hit[1], sess.layout, contact, sess.owner_wxid, start_ts, end_ts
+    messages = db_reader.read_conversation(
+        tables, sess.layout, contact, sess.owner_wxid, start_ts, end_ts
     )
     for m in messages:
         message_parser.parse(m, is_group=contact.is_group)
@@ -532,8 +534,7 @@ def api_contacts():
         out = []
         for c in matched[:limit]:
             try:
-                hit = sess.find_table(c)
-                cnt = db_reader.count_messages(hit[0], hit[1], version=version) if hit else 0
+                cnt = db_reader.count_conversation(sess.find_tables(c), version)
             except Exception:
                 cnt = 0
             c.message_count = cnt
@@ -549,6 +550,7 @@ def api_contacts():
             "ok": True,
             "account": _account_info(sess.layout),
             "contacts": out,
+            "message_db_warning": sess.message_db_warning,
             "truncated": len(matched) > limit,
             "total": len(matched),
         })
@@ -607,6 +609,7 @@ def api_preview():
         "owner_name": "我",
         "count": len(rows),
         "messages": rows,
+        "message_db_warning": sess.message_db_warning,
     })
 
 
@@ -621,7 +624,7 @@ def api_export():
     start = (data.get("start") or "").strip()
     end = (data.get("end") or "").strip()
     formats = data.get("formats") or []
-    excluded = set(int(x) for x in (data.get("excluded") or []) if str(x).strip())
+    excluded = {str(x) for x in (data.get("excluded") or []) if str(x).strip()}
     voice_flag = bool(data.get("voice"))
     density = (data.get("density") or "normal").strip()
     out_dir = os.path.expanduser(data.get("out_dir") or DEFAULT_OUT_DIR)
@@ -654,7 +657,10 @@ def api_export():
             bundle, messages = _load_messages(sess, contact, start_ts, end_ts)
             # Filter out excluded message ids BEFORE resolving media + export.
             if excluded:
-                bundle.messages = [m for m in bundle.messages if m.local_id not in excluded]
+                bundle.messages = [
+                    m for m in bundle.messages
+                    if m.message_key not in excluded and str(m.local_id) not in excluded
+                ]
                 messages = bundle.messages
             if not bundle.messages:
                 return _err("筛选后没有可导出的消息。")
@@ -717,7 +723,8 @@ def api_export():
         })
     _chown_back([constants.APP_DIR] + targets)
     return jsonify({"ok": True, "files": files, "errors": errors,
-                    "out_dir": out_dir, "count": len(bundle.messages)})
+                    "out_dir": out_dir, "count": len(bundle.messages),
+                    "message_db_warning": sess.message_db_warning})
 
 
 # --------------------------------------------------------------------------- #
@@ -744,7 +751,7 @@ def _resolve_media_for_export(sess: Session, bundle: ExportBundle,
                 res = None
             if res:
                 data, ext = res
-                p = os.path.join(sess.media_tmp, "img_%d.%s" % (m.local_id, ext or "jpg"))
+                p = os.path.join(sess.media_tmp, "img_%s.%s" % (m.message_key, ext or "jpg"))
                 try:
                     with open(p, "wb") as fh:
                         fh.write(data)
@@ -764,7 +771,7 @@ def _resolve_media_for_export(sess: Session, bundle: ExportBundle,
         m.extra["voice_blob"] = silk
         wav = silk_to_wav(silk)
         if wav:
-            p = os.path.join(sess.media_tmp, "voice_%d.wav" % m.local_id)
+            p = os.path.join(sess.media_tmp, "voice_%s.wav" % m.message_key)
             try:
                 with open(p, "wb") as fh:
                     fh.write(wav)
@@ -1232,7 +1239,7 @@ async function loadFeatures(){
 }
 
 $("keySetupBtn").onclick=async()=>{
-  const ok=confirm("首次设置会退出当前微信，并自动打开一个位于用户目录的临时签名副本。原始 /Applications/WeChat.app 不会被修改。继续吗？");
+  const ok=confirm("首次设置会退出当前微信，并自动打开一个位于用户目录的临时签名副本。原始 /Applications/微信.app 不会被修改。继续吗？");
   if(!ok) return;
   try{ renderKeyStatus(await postJSON("/api/key-setup", {})); }
   catch(e){ renderKeyStatus({state:"error",message:e.message}); }
@@ -1291,7 +1298,8 @@ async function loadContacts(q){
       };
       box.appendChild(div);
     });
-    $("contactHint").textContent = j.truncated ? ("仅显示前 "+j.contacts.length+" / "+j.total+" 条，输入更精确的关键词缩小范围。") : "";
+    const limitHint=j.truncated ? ("仅显示前 "+j.contacts.length+" / "+j.total+" 条，输入更精确的关键词缩小范围。") : "";
+    $("contactHint").textContent=[limitHint,j.message_db_warning].filter(Boolean).join(" ");
   }catch(e){
     const msg = e.message || "";
     if(msg.includes("获取密钥失败")){
@@ -1322,7 +1330,8 @@ function renderPreview(){
     if(m.date_key!==lastDate){ lastDate=m.date_key;
       const d=document.createElement("div"); d.className="datebar"; d.textContent=m.date_key; box.appendChild(d); }
     const row=document.createElement("div");
-    row.className="msg"+(m.is_sender?" me":"")+(EXCLUDED.has(m.id)?" excluded":"");
+    const messageKey=m.message_key??m.id;
+    row.className="msg"+(m.is_sender?" me":"")+(EXCLUDED.has(messageKey)?" excluded":"");
     // avatar
     let av;
     if(m.avatar_url){ av=document.createElement("img"); av.className="av"; av.src=m.avatar_url; }
@@ -1335,7 +1344,7 @@ function renderPreview(){
     timeline.appendChild(who); timeline.appendChild(tm); body.appendChild(timeline);
     const bub=document.createElement("div"); bub.className="bubble";
     const del=document.createElement("span"); del.className="del"; del.textContent="✕ 删除";
-    del.onclick=(e)=>{ e.stopPropagation(); if(EXCLUDED.has(m.id))EXCLUDED.delete(m.id); else EXCLUDED.add(m.id); renderPreview(); };
+    del.onclick=(e)=>{ e.stopPropagation(); if(EXCLUDED.has(messageKey))EXCLUDED.delete(messageKey); else EXCLUDED.add(messageKey); renderPreview(); };
     bub.appendChild(del);
     if(m.image_url){ const im=document.createElement("img"); im.className="pic"; im.src=m.image_url; bub.appendChild(im); }
     else if(m.voice_url){ const au=document.createElement("audio"); au.controls=true; au.src=m.voice_url; bub.appendChild(au);
@@ -1362,7 +1371,7 @@ $("loadBtn").onclick = async ()=>{
   try{
     const j=await getJSON(url);
     MESSAGES=j.messages; renderPreview();
-    setStatus("已加载 "+j.count+" 条消息。可勾选格式后点「导出」。");
+    setStatus("已加载 "+j.count+" 条消息。"+(j.message_db_warning||"可勾选格式后点「导出」。"));
     $("exportBtn").disabled=false;
   }catch(e){ setStatus(e.message, true); }
   $("loadBtn").disabled=false;
@@ -1383,7 +1392,7 @@ $("exportBtn").onclick = async ()=>{
     const head=document.createElement("div"); head.textContent="已导出 "+j.count+" 条到: "+j.out_dir; f.appendChild(head);
     j.files.forEach(file=>{ const a=document.createElement("a"); a.href=file.url; a.textContent="⬇ "+file.name; a.setAttribute("download",""); f.appendChild(a); });
     if(j.errors&&j.errors.length){ const e=document.createElement("div"); e.className="err"; e.textContent=j.errors.join("\n"); f.appendChild(e); }
-    setStatus("导出完成。");
+    setStatus("导出完成。"+(j.message_db_warning||""));
   }catch(e){ setStatus(e.message, true); }
   $("exportBtn").disabled=false;
 };
